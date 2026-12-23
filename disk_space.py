@@ -248,9 +248,8 @@ class DiskMonitor:
         self.chart = tk.Canvas(chart_panel, width=250, height=250, bg=PANEL,
                                highlightthickness=0)
         self.chart.pack(pady=(8, 10))
-        self.chart_center = tk.Label(chart_panel, text="Выберите\nдиск",
-            font=("Segoe UI", 12, "bold"), bg=PANEL, fg=TEXT)
-        self.chart.create_window(125, 125, window=self.chart_center)
+        self.chart.create_text(125, 125, text="Выберите\\nдиск",
+            fill=TEXT, font=("Segoe UI", 12, "bold"))
         self.legend = tk.Frame(chart_panel, bg=PANEL)
         self.legend.pack(fill="x", anchor="w")
 
@@ -481,7 +480,6 @@ class DiskMonitor:
             self.chart.create_oval(43, 43, 207, 207, fill="#26324a", outline="")
             self.chart.create_text(125, 125, text="Нет данных",
                                    fill=MUTED, font=("Segoe UI", 10))
-            self.chart_center.configure(text="Нет\nданных")
             return
 
         sorted_items = sorted(self.items, key=lambda item: item["size"], reverse=True)
@@ -490,7 +488,6 @@ class DiskMonitor:
             self.chart.create_oval(43, 43, 207, 207, fill="#26324a", outline="")
             self.chart.create_text(125, 125, text="Пусто",
                                    fill=MUTED, font=("Segoe UI", 10))
-            self.chart_center.configure(text="0 Б")
             return
 
         palette = [ACCENT, GREEN, ORANGE, RED, "#b18cff", "#55c5d8",
@@ -511,7 +508,8 @@ class DiskMonitor:
                     width=2)
                 start -= extent
         self.chart.create_oval(83, 83, 167, 167, fill=PANEL, outline=PANEL)
-        self.chart_center.configure(text=fmt_bytes(total_items))
+        self.chart.create_text(125, 125, text=fmt_bytes(total_items),
+                               fill=TEXT, font=("Segoe UI", 11, "bold"))
         for name, size, color in slices[:8]:
             row = tk.Frame(self.legend, bg=PANEL)
             row.pack(fill="x", pady=2)
