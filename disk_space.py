@@ -10,7 +10,9 @@ from tkinter import ttk, messagebox
 import psutil
 from matplotlib.figure import Figure
 from matplotlib.backends.backend_tkagg import FigureCanvasTkAgg
-from matplotlib.patches import Wedge
+from matplotlib.path import Path as MplPath
+from mpl_toolkits.mplot3d import proj3d
+from mpl_toolkits.mplot3d.art3d import Poly3DCollection
 
 BG = "#0b1020"
 PANEL = "#141c2f"
@@ -254,7 +256,7 @@ class DiskMonitor:
         tk.Label(chart_panel, text="ИСПОЛЬЗОВАНИЕ", font=("Segoe UI", 9, "bold"),
                  bg=PANEL, fg=MUTED).pack(anchor="w")
         self.chart_figure = Figure(figsize=(3.05, 3.05), dpi=170, facecolor=PANEL)
-        self.chart_axes = self.chart_figure.add_axes([0.02, 0.02, 0.96, 0.96])
+        self.chart_axes = self.chart_figure.add_subplot(111, projection="3d")
         self.chart_canvas = FigureCanvasTkAgg(self.chart_figure, master=chart_panel)
         self.chart_widget = self.chart_canvas.get_tk_widget()
         self.chart_widget.configure(bg=PANEL, highlightthickness=0, bd=0)
@@ -498,21 +500,24 @@ class DiskMonitor:
         ax = self.chart_axes
         ax.clear()
         ax.set_facecolor(PANEL)
-        ax.set_aspect("equal")
-        ax.set_xlim(-1.42, 1.42)
-        ax.set_ylim(-1.38, 1.22)
-        ax.axis("off")
+        ax.set_xlim(-1.18, 1.18)
+        ax.set_ylim(-1.18, 1.18)
+        ax.set_zlim(-0.34, 0.72)
+        ax.set_box_aspect((1.0, 1.0, 0.42))
+        ax.view_init(elev=28, azim=-58)
+        ax.set_axis_off()
         self.chart_slices = []
         self.chart_hover_index = None
         if not self.items:
-            ax.text(0, 0, "Выберите диск", color=TEXT, ha="center",
-                    va="center", fontsize=11, weight="bold")
+            ax.text2D(0.5, 0.5, "Выберите диск", transform=ax.transAxes,
+                     color=TEXT, ha="center", va="center", fontsize=11, weight="bold")
             self.chart_canvas.draw_idle()
             return
         sorted_items = sorted(self.items, key=lambda item: item["size"], reverse=True)
         total_items = sum(item["size"] for item in sorted_items)
         if total_items <= 0:
-            ax.text(0, 0, "Пусто", color=MUTED, ha="center", va="center")
+            ax.text2D(0.5, 0.5, "Пусто", transform=ax.transAxes,
+                     color=MUTED, ha="center", va="center")
             self.chart_canvas.draw_idle()
             return
         palette = [ACCENT, GREEN, ORANGE, RED, "#b18cff", "#55c5d8",
@@ -544,8 +549,8 @@ class DiskMonitor:
             self.chart_slices.append({
                 "name": name, "size": size, "color": color, "path": path,
                 "is_dir": is_dir, "theta1": theta1, "theta2": theta2,
-                "mid": (theta1 + theta2) / 2.0, "explode": 0.0, "lift": 0.0,
-                "patches": []
+                "mid": (theta1 + theta2) / 2.0, "lift": 0.0,
+                "collection": None, "hit_path": None
             })
             start_angle = theta1
         self._render_chart()
@@ -560,44 +565,77 @@ class DiskMonitor:
             tk.Label(row, text=fmt_bytes(size), fg=MUTED, bg=PANEL,
                      font=("Segoe UI", 8)).pack(side="right")
 
+    def _slice_mesh(self, item, lift=0.0):
+        """Create an extruded 3D pie slice with top, curved and radial walls."""
+        radius = 1.0
+        thickness = 0.22
+        count = max(8, int((item["theta2"] - item["theta1"]) / 3.0) + 1)
+        angles = [math.radians(item["theta1"] +
+                   (item["theta2"] - item["theta1"]) * i / count)
+                  for i in range(count + 1)]
+        arc = [(radius * math.cos(a), radius * math.sin(a)) for a in angles]
+        z0, z1 = lift - thickness, lift
+        faces = []
+        colors = []
+        faces.append([(0.0, 0.0, z1)] + [(x, y, z1) for x, y in arc])
+        colors.append(item["color"])
+        side_color = self._shade(item["color"], 0.53)
+        for i in range(count):
+            x1, y1 = arc[i]
+            x2, y2 = arc[i + 1]
+            faces.append([(x1, y1, z0), (x2, y2, z0),
+                          (x2, y2, z1), (x1, y1, z1)])
+            colors.append(side_color)
+        for x, y in (arc[0], arc[-1]):
+            faces.append([(0.0, 0.0, z0), (x, y, z0),
+                          (x, y, z1), (0.0, 0.0, z1)])
+            colors.append(self._shade(item["color"], 0.42))
+        return faces, colors
+
     def _render_chart(self):
         ax = self.chart_axes
         ax.clear()
         ax.set_facecolor(PANEL)
-        ax.set_aspect("equal")
-        ax.set_xlim(-1.42, 1.42)
-        ax.set_ylim(-1.38, 1.42)
-        ax.axis("off")
-        depth, layers = 0.16, 9
+        ax.set_xlim(-1.18, 1.18)
+        ax.set_ylim(-1.18, 1.18)
+        ax.set_zlim(-0.34, 0.72)
+        ax.set_box_aspect((1.0, 1.0, 0.42))
+        ax.view_init(elev=28, azim=-58)
+        ax.set_axis_off()
         for item in self.chart_slices:
-            item["patches"] = []
-            item["base_centers"] = []
-            # Build each slice once. Animation only changes patch positions.
-            for layer in range(layers, 0, -1):
-                base_y = -depth * layer / layers
-                side = Wedge((0.0, base_y), 1.0, item["theta1"], item["theta2"],
-                    facecolor=self._shade(item["color"], 0.48 + 0.025 * layer),
-                    edgecolor=PANEL, linewidth=0.65, antialiased=True)
-                ax.add_patch(side)
-                item["patches"].append(side)
-                item["base_centers"].append((0.0, base_y))
-            top = Wedge((0.0, 0.0), 1.0, item["theta1"], item["theta2"],
-                facecolor=item["color"], edgecolor=PANEL, linewidth=1.15,
-                antialiased=True)
-            ax.add_patch(top)
-            item["patches"].append(top)
-            item["base_centers"].append((0.0, 0.0))
-        ax.text(0, -0.02, fmt_bytes(self.chart_total), color=TEXT,
-            ha="center", va="center", fontsize=10, weight="bold",
-            bbox=dict(boxstyle="circle,pad=0.58", facecolor=PANEL,
-                      edgecolor=PANEL, alpha=0.98))
+            faces, colors = self._slice_mesh(item, item["lift"])
+            collection = Poly3DCollection(
+                faces, facecolors=colors, edgecolors=PANEL,
+                linewidths=0.35, antialiased=True)
+            ax.add_collection3d(collection)
+            item["collection"] = collection
+            self._update_slice_hit_path(item)
+        ax.text2D(0.5, 0.47, fmt_bytes(self.chart_total),
+                  transform=ax.transAxes, color=TEXT,
+                  ha="center", va="center", fontsize=9, weight="bold",
+                  bbox=dict(boxstyle="round,pad=0.45", facecolor=PANEL,
+                            edgecolor=PANEL, alpha=0.96))
         self.chart_canvas.draw()
+
+    def _update_slice_hit_path(self, item):
+        count = max(8, int((item["theta2"] - item["theta1"]) / 3.0) + 1)
+        angles = [math.radians(item["theta1"] +
+                   (item["theta2"] - item["theta1"]) * i / count)
+                  for i in range(count + 1)]
+        points = [(0.0, 0.0, item["lift"])] + [
+            (math.cos(a), math.sin(a), item["lift"]) for a in angles]
+        projected = []
+        matrix = self.chart_axes.get_proj()
+        for x, y, z in points:
+            px, py, _ = proj3d.proj_transform(x, y, z, matrix)
+            projected.append(self.chart_axes.transData.transform((px, py)))
+        item["hit_path"] = MplPath(projected)
 
     def _update_chart_positions(self):
         for item in self.chart_slices:
-            lift = item["lift"]
-            for patch, (base_x, base_y) in zip(item["patches"], item["base_centers"]):
-                patch.set_center((base_x, base_y + lift))
+            faces, _colors = self._slice_mesh(item, item["lift"])
+            item["collection"].set_verts(faces)
+            self._update_slice_hit_path(item)
         self.chart_canvas.draw_idle()
 
     def on_chart_motion(self, event):
@@ -606,8 +644,8 @@ class DiskMonitor:
             return
         hit = None
         for index, item in enumerate(self.chart_slices):
-            patch = item["patches"][-1] if item["patches"] else None
-            if patch is not None and patch.contains_point((event.x, event.y)):
+            hit_path = item.get("hit_path")
+            if hit_path is not None and hit_path.contains_point((event.x, event.y)):
                 hit = index
                 break
         if hit != self.chart_hover_index:
@@ -620,8 +658,8 @@ class DiskMonitor:
         if event.inaxes != self.chart_axes:
             return
         for item in self.chart_slices:
-            patch = item["patches"][-1] if item["patches"] else None
-            if patch is not None and patch.contains_point((event.x, event.y)):
+            hit_path = item.get("hit_path")
+            if hit_path is not None and hit_path.contains_point((event.x, event.y)):
                 self.open_chart_slice(item["path"], item["is_dir"])
                 return
 
