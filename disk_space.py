@@ -616,6 +616,52 @@ class DiskMonitor:
             item = self.chart_slices[hit]
             self.show_slice_info(item["name"], item["size"], item["is_dir"])
 
+    def on_chart_click(self, event):
+        if event.inaxes != self.chart_axes:
+            return
+        for item in self.chart_slices:
+            patch = item["patches"][-1] if item["patches"] else None
+            if patch is not None and patch.contains_point((event.x, event.y)):
+                self.open_chart_slice(item["path"], item["is_dir"])
+                return
+
+    def _animate_chart(self, target_index):
+        if target_index == self.chart_hover_index:
+            return
+        self.chart_hover_index = target_index
+        if self.chart_animation is not None:
+            try:
+                self.root.after_cancel(self.chart_animation)
+            except tk.TclError:
+                pass
+            self.chart_animation = None
+
+        starts = [item["lift"] for item in self.chart_slices]
+        # Pure vertical lift: no radial offset, so the slice never slides sideways.
+        targets = [0.24 if i == target_index else 0.0
+                   for i in range(len(self.chart_slices))]
+        duration_ms = 180
+        frame_ms = 1000 / 60
+        steps = max(1, round(duration_ms / frame_ms))
+
+        def frame(step=1):
+            t = min(1.0, step / steps)
+            eased = t * t * (3.0 - 2.0 * t)
+            for item, start, target in zip(self.chart_slices, starts, targets):
+                item["lift"] = start + (target - start) * eased
+            self._update_chart_positions()
+            if step < steps:
+                self.chart_animation = self.root.after(16, lambda: frame(step + 1))
+            else:
+                self.chart_animation = None
+
+        frame()
+
+    def show_slice_info(self, name, size, is_dir):
+        kind = "Папка" if is_dir else "Файл / данные"
+        self.status_var.set(f"{kind}: {name} · {fmt_bytes(size)}" +
+                            (" · нажмите, чтобы открыть" if is_dir else ""))
+
     def on_chart_leave(self, _event=None):
         self._animate_chart(None)
         if self.current_path:
