@@ -566,29 +566,38 @@ class DiskMonitor:
         ax.set_facecolor(PANEL)
         ax.set_aspect("equal")
         ax.set_xlim(-1.42, 1.42)
-        ax.set_ylim(-1.38, 1.22)
+        ax.set_ylim(-1.38, 1.42)
         ax.axis("off")
         depth, layers = 0.16, 9
         for item in self.chart_slices:
-            mid = math.radians(item["mid"])
-            dx = math.cos(mid) * item["explode"]
-            dy = math.sin(mid) * item["explode"] + item["lift"]
             item["patches"] = []
+            item["base_centers"] = []
+            # Build each slice once. Animation only changes patch positions.
             for layer in range(layers, 0, -1):
-                y = dy - depth * layer / layers
-                side = Wedge((dx, y), 1.0, item["theta1"], item["theta2"],
+                base_y = -depth * layer / layers
+                side = Wedge((0.0, base_y), 1.0, item["theta1"], item["theta2"],
                     facecolor=self._shade(item["color"], 0.48 + 0.025 * layer),
                     edgecolor=PANEL, linewidth=0.65, antialiased=True)
                 ax.add_patch(side)
-            top = Wedge((dx, dy), 1.0, item["theta1"], item["theta2"],
+                item["patches"].append(side)
+                item["base_centers"].append((0.0, base_y))
+            top = Wedge((0.0, 0.0), 1.0, item["theta1"], item["theta2"],
                 facecolor=item["color"], edgecolor=PANEL, linewidth=1.15,
                 antialiased=True)
             ax.add_patch(top)
             item["patches"].append(top)
+            item["base_centers"].append((0.0, 0.0))
         ax.text(0, -0.02, fmt_bytes(self.chart_total), color=TEXT,
             ha="center", va="center", fontsize=10, weight="bold",
             bbox=dict(boxstyle="circle,pad=0.58", facecolor=PANEL,
                       edgecolor=PANEL, alpha=0.98))
+        self.chart_canvas.draw()
+
+    def _update_chart_positions(self):
+        for item in self.chart_slices:
+            lift = item["lift"]
+            for patch, (base_x, base_y) in zip(item["patches"], item["base_centers"]):
+                patch.set_center((base_x, base_y + lift))
         self.chart_canvas.draw_idle()
 
     def on_chart_motion(self, event):
@@ -609,51 +618,6 @@ class DiskMonitor:
 
     def on_chart_leave(self, _event=None):
         self._animate_chart(None)
-        if self.current_path:
-            self.status_var.set(self.current_path)
-
-    def on_chart_click(self, event):
-        if event.inaxes != self.chart_axes:
-            return
-        for item in self.chart_slices:
-            patch = item["patches"][0] if item["patches"] else None
-            if patch is not None and patch.contains_point((event.x, event.y)):
-                self.open_chart_slice(item["path"], item["is_dir"])
-                return
-
-    def _animate_chart(self, target_index):
-        if target_index == self.chart_hover_index:
-            return
-        self.chart_hover_index = target_index
-        if self.chart_animation is not None:
-            try:
-                self.root.after_cancel(self.chart_animation)
-            except tk.TclError:
-                pass
-            self.chart_animation = None
-        starts = [(item["explode"], item["lift"]) for item in self.chart_slices]
-        targets = [(0.19, 0.19) if i == target_index else (0.0, 0.0)
-                   for i in range(len(self.chart_slices))]
-        steps = 10
-        def frame(step=1):
-            t = step / steps
-            eased = t * t * (3.0 - 2.0 * t)
-            for item, (sx, sy), (tx, ty) in zip(self.chart_slices, starts, targets):
-                item["explode"] = sx + (tx - sx) * eased
-                item["lift"] = sy + (ty - sy) * eased
-            self._render_chart()
-            if step < steps:
-                self.chart_animation = self.root.after(16, lambda: frame(step + 1))
-            else:
-                self.chart_animation = None
-        frame()
-
-    def show_slice_info(self, name, size, is_dir):
-        kind = "Папка" if is_dir else "Файл / данные"
-        self.status_var.set(f"{kind}: {name} · {fmt_bytes(size)}" +
-                            (" · нажмите, чтобы открыть" if is_dir else ""))
-
-    def on_chart_leave(self, _event=None):
         if self.current_path:
             self.status_var.set(self.current_path)
 
