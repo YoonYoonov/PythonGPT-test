@@ -39,8 +39,8 @@ class HardwareOverlay:
     def __init__(self, root):
         self.root = root
         root.title("AFTERPULSE // Performance Overlay")
-        root.geometry("350x440+40+50")
-        root.resizable(False, False)
+        root.geometry("370x570+40+50")
+        root.resizable(False, True)
         root.configure(bg=BG)
         root.attributes("-topmost", True)
         root.attributes("-alpha", 0.94)
