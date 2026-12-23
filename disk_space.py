@@ -1,4 +1,5 @@
 import os
+import math
 import queue
 import shutil
 import stat
@@ -7,6 +8,9 @@ import time
 import tkinter as tk
 from tkinter import ttk, messagebox
 import psutil
+from matplotlib.figure import Figure
+from matplotlib.backends.backend_tkagg import FigureCanvasTkAgg
+from matplotlib.patches import Wedge
 
 BG = "#0b1020"
 PANEL = "#141c2f"
@@ -249,12 +253,19 @@ class DiskMonitor:
         chart_panel.pack(side="left", fill="y", padx=(0, 12))
         tk.Label(chart_panel, text="ИСПОЛЬЗОВАНИЕ", font=("Segoe UI", 9, "bold"),
                  bg=PANEL, fg=MUTED).pack(anchor="w")
-        self.chart = tk.Canvas(chart_panel, width=250, height=250, bg=PANEL,
-                               highlightthickness=0)
-        self.chart.pack(pady=(8, 10))
-        self.chart.bind("<Leave>", self.on_chart_leave)
-        self.chart.create_text(125, 125, text="Выберите\nдиск",
-            fill=TEXT, font=("Segoe UI", 12, "bold"))
+        self.chart_figure = Figure(figsize=(3.05, 3.05), dpi=170, facecolor=PANEL)
+        self.chart_axes = self.chart_figure.add_axes([0.02, 0.02, 0.96, 0.96])
+        self.chart_canvas = FigureCanvasTkAgg(self.chart_figure, master=chart_panel)
+        self.chart_widget = self.chart_canvas.get_tk_widget()
+        self.chart_widget.configure(bg=PANEL, highlightthickness=0, bd=0)
+        self.chart_widget.pack(pady=(2, 6))
+        self.chart_canvas.mpl_connect("motion_notify_event", self.on_chart_motion)
+        self.chart_canvas.mpl_connect("figure_leave_event", self.on_chart_leave)
+        self.chart_canvas.mpl_connect("button_press_event", self.on_chart_click)
+        self.chart_slices = []
+        self.chart_hover_index = None
+        self.chart_animation = None
+        self.chart_canvas.draw()
         self.legend = tk.Frame(chart_panel, bg=PANEL)
         self.legend.pack(fill="x", anchor="w")
 
@@ -476,25 +487,34 @@ class DiskMonitor:
                         item["name"], fmt_bytes(item["size"]), f"{share:.1f}%"))
         self.count_label.config(text=f"{len(visible)} из {len(self.items)}")
 
+    def _shade(self, color, factor=0.62):
+        color = color.lstrip("#")
+        rgb = tuple(int(color[i:i+2], 16) for i in (0, 2, 4))
+        return "#" + "".join(f"{max(0, min(255, int(v * factor))):02x}" for v in rgb)
+
     def draw_chart(self):
-        self.chart.delete("all")
         for widget in self.legend.winfo_children():
             widget.destroy()
-
+        ax = self.chart_axes
+        ax.clear()
+        ax.set_facecolor(PANEL)
+        ax.set_aspect("equal")
+        ax.set_xlim(-1.42, 1.42)
+        ax.set_ylim(-1.38, 1.22)
+        ax.axis("off")
+        self.chart_slices = []
+        self.chart_hover_index = None
         if not self.items:
-            self.chart.create_oval(43, 43, 207, 207, fill="#26324a", outline="")
-            self.chart.create_text(125, 125, text="Нет данных",
-                                   fill=MUTED, font=("Segoe UI", 10))
+            ax.text(0, 0, "Выберите диск", color=TEXT, ha="center",
+                    va="center", fontsize=11, weight="bold")
+            self.chart_canvas.draw_idle()
             return
-
         sorted_items = sorted(self.items, key=lambda item: item["size"], reverse=True)
         total_items = sum(item["size"] for item in sorted_items)
         if total_items <= 0:
-            self.chart.create_oval(43, 43, 207, 207, fill="#26324a", outline="")
-            self.chart.create_text(125, 125, text="Пусто",
-                                   fill=MUTED, font=("Segoe UI", 10))
+            ax.text(0, 0, "Пусто", color=MUTED, ha="center", va="center")
+            self.chart_canvas.draw_idle()
             return
-
         palette = [ACCENT, GREEN, ORANGE, RED, "#b18cff", "#55c5d8",
                    "#e58bb5", "#a6c36f", "#d28c62", "#7793b8"]
         shown = sorted_items[:TOP_ITEMS]
@@ -505,34 +525,30 @@ class DiskMonitor:
         chart_total = total_items
         if rest_size:
             slices.append(("Остальные", rest_size, "#596780", None, False))
-
         if self.selected_drive and self.current_path:
             drive_root = os.path.normcase(os.path.abspath(self.selected_drive["name"]))
             shown_path = os.path.normcase(os.path.abspath(self.current_path))
             if shown_path == drive_root:
                 unaccounted = max(0, self.selected_drive["used"] - total_items)
                 if unaccounted:
-                    slices.append(("Системное / недоступно", unaccounted, "#596780", None, False))
+                    slices.append(("Системное / недоступно", unaccounted,
+                                   "#596780", None, False))
                     chart_total += unaccounted
-
-        start = 90
-        self.chart_slices = []
-        for index, (name, size, color, path, is_dir) in enumerate(slices):
-            extent = size / chart_total * 360
-            if extent > 0:
-                tag = f"slice_{index}"
-                self.chart.create_arc(43, 43, 207, 207, start=start,
-                    extent=-extent, style="pieslice", fill=color, outline=PANEL,
-                    width=2, tags=(tag,))
-                self.chart.tag_bind(tag, "<Button-1>",
-                    lambda event, p=path, d=is_dir: self.open_chart_slice(p, d))
-                self.chart.tag_bind(tag, "<Enter>",
-                    lambda event, n=name, z=size, d=is_dir: self.show_slice_info(n, z, d))
-                self.chart_slices.append((name, size, path, is_dir, tag))
-                start -= extent
-        self.chart.create_oval(83, 83, 167, 167, fill=PANEL, outline=PANEL)
-        self.chart.create_text(125, 125, text=fmt_bytes(chart_total),
-                               fill=TEXT, font=("Segoe UI", 11, "bold"))
+        self.chart_total = chart_total
+        start_angle = 90.0
+        for name, size, color, path, is_dir in slices:
+            extent = size / chart_total * 360.0
+            if extent <= 0:
+                continue
+            theta1, theta2 = start_angle - extent, start_angle
+            self.chart_slices.append({
+                "name": name, "size": size, "color": color, "path": path,
+                "is_dir": is_dir, "theta1": theta1, "theta2": theta2,
+                "mid": (theta1 + theta2) / 2.0, "explode": 0.0, "lift": 0.0,
+                "patches": []
+            })
+            start_angle = theta1
+        self._render_chart()
         for name, size, color, _path, _is_dir in slices[:8]:
             row = tk.Frame(self.legend, bg=PANEL)
             row.pack(fill="x", pady=2)
@@ -543,6 +559,94 @@ class DiskMonitor:
                      font=("Segoe UI", 8)).pack(side="left", padx=(5, 0))
             tk.Label(row, text=fmt_bytes(size), fg=MUTED, bg=PANEL,
                      font=("Segoe UI", 8)).pack(side="right")
+
+    def _render_chart(self):
+        ax = self.chart_axes
+        ax.clear()
+        ax.set_facecolor(PANEL)
+        ax.set_aspect("equal")
+        ax.set_xlim(-1.42, 1.42)
+        ax.set_ylim(-1.38, 1.22)
+        ax.axis("off")
+        depth, layers = 0.16, 9
+        for item in self.chart_slices:
+            mid = math.radians(item["mid"])
+            dx = math.cos(mid) * item["explode"]
+            dy = math.sin(mid) * item["explode"] + item["lift"]
+            item["patches"] = []
+            for layer in range(layers, 0, -1):
+                y = dy - depth * layer / layers
+                side = Wedge((dx, y), 1.0, item["theta1"], item["theta2"],
+                    facecolor=self._shade(item["color"], 0.48 + 0.025 * layer),
+                    edgecolor=PANEL, linewidth=0.65, antialiased=True)
+                ax.add_patch(side)
+            top = Wedge((dx, dy), 1.0, item["theta1"], item["theta2"],
+                facecolor=item["color"], edgecolor=PANEL, linewidth=1.15,
+                antialiased=True)
+            ax.add_patch(top)
+            item["patches"].append(top)
+        ax.text(0, -0.02, fmt_bytes(self.chart_total), color=TEXT,
+            ha="center", va="center", fontsize=10, weight="bold",
+            bbox=dict(boxstyle="circle,pad=0.58", facecolor=PANEL,
+                      edgecolor=PANEL, alpha=0.98))
+        self.chart_canvas.draw_idle()
+
+    def on_chart_motion(self, event):
+        if event.inaxes != self.chart_axes:
+            self._animate_chart(None)
+            return
+        hit = None
+        for index, item in enumerate(self.chart_slices):
+            patch = item["patches"][0] if item["patches"] else None
+            if patch is not None and patch.contains_point((event.x, event.y)):
+                hit = index
+                break
+        if hit != self.chart_hover_index:
+            self._animate_chart(hit)
+        if hit is not None:
+            item = self.chart_slices[hit]
+            self.show_slice_info(item["name"], item["size"], item["is_dir"])
+
+    def on_chart_leave(self, _event=None):
+        self._animate_chart(None)
+        if self.current_path:
+            self.status_var.set(self.current_path)
+
+    def on_chart_click(self, event):
+        if event.inaxes != self.chart_axes:
+            return
+        for item in self.chart_slices:
+            patch = item["patches"][0] if item["patches"] else None
+            if patch is not None and patch.contains_point((event.x, event.y)):
+                self.open_chart_slice(item["path"], item["is_dir"])
+                return
+
+    def _animate_chart(self, target_index):
+        if target_index == self.chart_hover_index:
+            return
+        self.chart_hover_index = target_index
+        if self.chart_animation is not None:
+            try:
+                self.root.after_cancel(self.chart_animation)
+            except tk.TclError:
+                pass
+            self.chart_animation = None
+        starts = [(item["explode"], item["lift"]) for item in self.chart_slices]
+        targets = [(0.19, 0.19) if i == target_index else (0.0, 0.0)
+                   for i in range(len(self.chart_slices))]
+        steps = 10
+        def frame(step=1):
+            t = step / steps
+            eased = t * t * (3.0 - 2.0 * t)
+            for item, (sx, sy), (tx, ty) in zip(self.chart_slices, starts, targets):
+                item["explode"] = sx + (tx - sx) * eased
+                item["lift"] = sy + (ty - sy) * eased
+            self._render_chart()
+            if step < steps:
+                self.chart_animation = self.root.after(16, lambda: frame(step + 1))
+            else:
+                self.chart_animation = None
+        frame()
 
     def show_slice_info(self, name, size, is_dir):
         kind = "Папка" if is_dir else "Файл / данные"
