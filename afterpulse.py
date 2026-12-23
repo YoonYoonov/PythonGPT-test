@@ -199,27 +199,23 @@ class HardwareOverlay:
             return
         try:
             with open(self.csv_path, "r", encoding="utf-8-sig", errors="replace", newline="") as file:
-                file.seek(self.last_csv_position)
-                lines = file.readlines()
-                self.last_csv_position = file.tell()
-            if not lines:
+                rows = list(csv.DictReader(file))
+            if not rows:
                 return
-            import io
-            reader = csv.DictReader(io.StringIO("".join(lines)))
-            now = time.time()
-            for row in reader:
+            # Use the most recent frame samples; the CSV is rewritten/read as a
+            # whole so the header is never mistaken for a data row on later polls.
+            samples = []
+            for row in rows[-120:]:
                 raw = (row.get("MsBetweenPresents") or row.get("msBetweenPresents")
                        or row.get("MsBetweenDisplayChange") or "")
                 try:
                     ms = float(raw)
                     if 0.1 < ms < 1000:
-                        self.frame_times.append((now, ms))
+                        samples.append(ms)
                 except (TypeError, ValueError):
                     continue
-            while self.frame_times and now - self.frame_times[0][0] > 1.5:
-                self.frame_times.popleft()
-            if self.frame_times:
-                avg = sum(item[1] for item in self.frame_times) / len(self.frame_times)
+            if samples:
+                avg = sum(samples) / len(samples)
                 fps = 1000 / avg if avg else 0
                 self.fps_value.config(text=f"{fps:5.0f}")
         except (OSError, PermissionError):
