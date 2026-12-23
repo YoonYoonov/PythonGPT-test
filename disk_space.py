@@ -606,7 +606,7 @@ class DiskMonitor:
             return
         hit = None
         for index, item in enumerate(self.chart_slices):
-            patch = item["patches"][0] if item["patches"] else None
+            patch = item["patches"][-1] if item["patches"] else None
             if patch is not None and patch.contains_point((event.x, event.y)):
                 hit = index
                 break
