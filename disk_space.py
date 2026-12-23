@@ -1,5 +1,6 @@
 import os
 import queue
+import shutil
 import stat
 import threading
 import time
@@ -230,9 +231,12 @@ class DiskMonitor:
         self.back_btn = self._button(nav, "←  Назад", self.go_back, bg="#263958")
         self.back_btn.pack(side="left")
         self.back_btn.configure(state="disabled")
+        self.delete_btn = self._button(nav, "Удалить выбранное", self.delete_selected,
+                                       bg="#633744")
+        self.delete_btn.pack(side="right", padx=(0, 7))
         self.open_btn = self._button(nav, "Открыть в проводнике",
                                      self.open_in_explorer, bg="#263958")
-        self.open_btn.pack(side="right")
+        self.open_btn.pack(side="right", padx=(0, 7))
         self.path_label = tk.Label(right, textvariable=self.path_var,
             font=("Segoe UI", 9), bg=BG, fg=MUTED, anchor="w")
         self.path_label.pack(fill="x", pady=(0, 9))
@@ -248,6 +252,7 @@ class DiskMonitor:
         self.chart = tk.Canvas(chart_panel, width=250, height=250, bg=PANEL,
                                highlightthickness=0)
         self.chart.pack(pady=(8, 10))
+        self.chart.bind("<Leave>", self.on_chart_leave)
         self.chart.create_text(125, 125, text="Выберите\nдиск",
             fill=TEXT, font=("Segoe UI", 12, "bold"))
         self.legend = tk.Frame(chart_panel, bg=PANEL)
@@ -494,11 +499,12 @@ class DiskMonitor:
                    "#e58bb5", "#a6c36f", "#d28c62", "#7793b8"]
         shown = sorted_items[:TOP_ITEMS]
         rest_size = sum(item["size"] for item in sorted_items[TOP_ITEMS:])
-        slices = [(item["name"], item["size"], palette[i % len(palette)])
+        slices = [(item["name"], item["size"], palette[i % len(palette)],
+                   item.get("path"), item.get("is_dir", False))
                   for i, item in enumerate(shown)]
         chart_total = total_items
         if rest_size:
-            slices.append(("Остальные", rest_size, "#596780"))
+            slices.append(("Остальные", rest_size, "#596780", None, False))
 
         if self.selected_drive and self.current_path:
             drive_root = os.path.normcase(os.path.abspath(self.selected_drive["name"]))
@@ -506,21 +512,28 @@ class DiskMonitor:
             if shown_path == drive_root:
                 unaccounted = max(0, self.selected_drive["used"] - total_items)
                 if unaccounted:
-                    slices.append(("Системное / недоступно", unaccounted, "#596780"))
+                    slices.append(("Системное / недоступно", unaccounted, "#596780", None, False))
                     chart_total += unaccounted
 
         start = 90
-        for name, size, color in slices:
+        self.chart_slices = []
+        for index, (name, size, color, path, is_dir) in enumerate(slices):
             extent = size / chart_total * 360
             if extent > 0:
+                tag = f"slice_{index}"
                 self.chart.create_arc(43, 43, 207, 207, start=start,
                     extent=-extent, style="pieslice", fill=color, outline=PANEL,
-                    width=2)
+                    width=2, tags=(tag,))
+                self.chart.tag_bind(tag, "<Button-1>",
+                    lambda event, p=path, d=is_dir: self.open_chart_slice(p, d))
+                self.chart.tag_bind(tag, "<Enter>",
+                    lambda event, n=name, z=size, d=is_dir: self.show_slice_info(n, z, d))
+                self.chart_slices.append((name, size, path, is_dir, tag))
                 start -= extent
         self.chart.create_oval(83, 83, 167, 167, fill=PANEL, outline=PANEL)
         self.chart.create_text(125, 125, text=fmt_bytes(chart_total),
                                fill=TEXT, font=("Segoe UI", 11, "bold"))
-        for name, size, color in slices[:8]:
+        for name, size, color, _path, _is_dir in slices[:8]:
             row = tk.Frame(self.legend, bg=PANEL)
             row.pack(fill="x", pady=2)
             tk.Label(row, text="●", fg=color, bg=PANEL,
@@ -530,6 +543,51 @@ class DiskMonitor:
                      font=("Segoe UI", 8)).pack(side="left", padx=(5, 0))
             tk.Label(row, text=fmt_bytes(size), fg=MUTED, bg=PANEL,
                      font=("Segoe UI", 8)).pack(side="right")
+
+    def show_slice_info(self, name, size, is_dir):
+        kind = "Папка" if is_dir else "Файл / данные"
+        self.status_var.set(f"{kind}: {name} · {fmt_bytes(size)}" +
+                            (" · нажмите, чтобы открыть" if is_dir else ""))
+
+    def on_chart_leave(self, _event=None):
+        if self.current_path:
+            self.status_var.set(self.current_path)
+
+    def open_chart_slice(self, path, is_dir):
+        if path and is_dir and os.path.isdir(path):
+            self.back_btn.configure(state="normal")
+            self.start_scan(path)
+
+    def delete_selected(self):
+        selection = self.tree.selection()
+        if not selection:
+            messagebox.showinfo("Ничего не выбрано", "Сначала выберите папку или файл в списке.")
+            return
+        path = selection[0]
+        item = next((entry for entry in self.items if entry["path"] == path), None)
+        if not item:
+            return
+        root_path = os.path.normcase(os.path.abspath(self.selected_drive["name"])) if self.selected_drive else None
+        target = os.path.normcase(os.path.abspath(path))
+        if not root_path or target == root_path or not target.startswith(root_path.rstrip("\\\\") + os.sep):
+            messagebox.showerror("Удаление запрещено", "Нельзя удалить корень диска или объект вне выбранного диска.")
+            return
+        kind = "папку со всем содержимым" if item["is_dir"] else "файл"
+        answer = messagebox.askyesno(
+            "Подтверждение удаления",
+            f"Удалить {kind}?\\n\\n{path}\\n\\nРазмер: {fmt_bytes(item['size'])}\\n\\nЭто действие нельзя отменить.")
+        if not answer:
+            return
+        try:
+            self.cancel_scan(silent=True)
+            if item["is_dir"]:
+                shutil.rmtree(path)
+            else:
+                os.remove(path)
+            self.status_var.set(f"Удалено: {item['name']}")
+            self.start_scan(self.current_path)
+        except (PermissionError, OSError) as exc:
+            messagebox.showerror("Не удалось удалить", str(exc))
 
     def open_selected_item(self, _event=None):
         selection = self.tree.selection()
