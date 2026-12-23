@@ -92,10 +92,16 @@ class HardwareOverlay:
                      anchor="w", padx=10, pady=(8, 3))
         row = tk.Frame(controls, bg=PANEL)
         row.pack(fill="x", padx=8, pady=(0, 7))
-        self.process_entry = tk.Entry(row, bg="#0e131c", fg=WHITE,
-            insertbackground=WHITE, relief="flat", font=("Consolas", 9))
-        self.process_entry.insert(0, "game.exe")
-        self.process_entry.pack(side="left", fill="x", expand=True, ipady=5)
+        self.selected_process = tk.StringVar(value="Выбери процесс игры…")
+        self.process_display = tk.Label(row, textvariable=self.selected_process,
+            bg="#0e131c", fg=WHITE, anchor="w", font=("Consolas", 9),
+            padx=7, pady=5)
+        self.process_display.pack(side="left", fill="x", expand=True)
+        tk.Button(row, text="▾", command=self.choose_process,
+            bg="#26384b", fg=CYAN, activebackground="#344c65",
+            activeforeground=WHITE, relief="flat", bd=0,
+            font=("Consolas", 10, "bold"), padx=10, cursor="hand2").pack(
+                side="left", padx=(4, 0), ipady=1)
         self.fps_button = tk.Button(row, text="START", command=self.toggle_fps,
             bg="#26384b", fg=CYAN, activebackground="#344c65",
             activeforeground=WHITE, relief="flat", bd=0,
@@ -104,7 +110,7 @@ class HardwareOverlay:
         self.path_label = tk.Label(controls, text="PresentMon: not found",
             bg=PANEL, fg=MUTED, font=("Segoe UI", 8), anchor="w")
         self.path_label.pack(fill="x", padx=10, pady=(0, 7))
-        tk.Button(controls, text="Choose PresentMon.exe…",
+        tk.Button(controls, text="Choose FPS capture backend…",
             command=self.choose_presentmon, bg=PANEL, fg=MUTED,
             activebackground=PANEL, activeforeground=WHITE,
             relief="flat", bd=0, font=("Segoe UI", 8),
@@ -155,6 +161,118 @@ class HardwareOverlay:
             self.presentmon = path
             self.path_label.config(text=f"PresentMon: {os.path.basename(path)}")
 
+    def choose_process(self):
+        """Show running apps with their window captions, executable and PID."""
+        picker = tk.Toplevel(self.root)
+        picker.title("Выбор игры или процесса")
+        picker.geometry("620x470")
+        picker.configure(bg=BG)
+        picker.transient(self.root)
+        picker.grab_set()
+
+        tk.Label(picker, text="ЗАПУЩЕННЫЕ ПРОЦЕССЫ",
+                 bg=BG, fg=WHITE, font=("Segoe UI", 13, "bold")).pack(
+                     anchor="w", padx=14, pady=(12, 4))
+        tk.Label(picker, text="Выбери приложение по названию окна. Можно выбрать и процесс без окна.",
+                 bg=BG, fg=MUTED, font=FONT).pack(anchor="w", padx=14, pady=(0, 9))
+
+        search = tk.Entry(picker, bg="#0e131c", fg=WHITE,
+                          insertbackground=WHITE, relief="flat", font=FONT)
+        search.pack(fill="x", padx=14, pady=(0, 8), ipady=6)
+
+        list_frame = tk.Frame(picker, bg=BG)
+        list_frame.pack(fill="both", expand=True, padx=14)
+        scrollbar = tk.Scrollbar(list_frame)
+        scrollbar.pack(side="right", fill="y")
+        listing = tk.Listbox(list_frame, bg=PANEL, fg=WHITE,
+            selectbackground="#294c68", selectforeground=WHITE,
+            font=("Consolas", 9), relief="flat",
+            yscrollcommand=scrollbar.set, activestyle="none")
+        listing.pack(side="left", fill="both", expand=True)
+        scrollbar.config(command=listing.yview)
+
+        # Map visible top-level Windows window titles to process IDs.
+        window_titles = {}
+        if os.name == "nt":
+            try:
+                import ctypes
+                from ctypes import wintypes
+                user32 = ctypes.windll.user32
+                enum_callback_type = ctypes.WINFUNCTYPE(
+                    ctypes.c_bool, wintypes.HWND, wintypes.LPARAM)
+                def enum_windows(hwnd, _lparam):
+                    if user32.IsWindowVisible(hwnd):
+                        length = user32.GetWindowTextLengthW(hwnd)
+                        if length:
+                            buff = ctypes.create_unicode_buffer(length + 1)
+                            user32.GetWindowTextW(hwnd, buff, length + 1)
+                            pid = wintypes.DWORD()
+                            user32.GetWindowThreadProcessId(hwnd, ctypes.byref(pid))
+                            title = buff.value.strip()
+                            if title:
+                                window_titles.setdefault(pid.value, []).append(title)
+                    return True
+                callback = enum_callback_type(enum_windows)
+                user32.EnumWindows(callback, 0)
+            except Exception:
+                window_titles = {}
+
+        processes = []
+        for proc in psutil.process_iter(["pid", "name", "exe"]):
+            try:
+                info = proc.info
+                pid = info.get("pid")
+                name = info.get("name") or "unknown"
+                exe = os.path.basename(info.get("exe") or name)
+                titles = window_titles.get(pid, [])
+                caption = " | ".join(titles[:2]) if titles else "(без окна)"
+                processes.append({
+                    "pid": pid, "name": name, "exe": exe,
+                    "caption": caption,
+                    "display": f"{caption}   [{exe} | PID {pid}]"
+                })
+            except (psutil.NoSuchProcess, psutil.AccessDenied, psutil.ZombieProcess):
+                continue
+        processes.sort(key=lambda p: (p["caption"].startswith("(без окна)"),
+                                      p["caption"].lower(), p["name"].lower()))
+
+        visible = []
+        def refill(*_):
+            query = search.get().strip().lower()
+            listing.delete(0, "end")
+            visible.clear()
+            for item in processes:
+                haystack = f'{item["caption"]} {item["exe"]} {item["name"]} {item["pid"]}'.lower()
+                if query in haystack:
+                    visible.append(item)
+                    listing.insert("end", item["display"])
+        refill()
+        search.bind("<KeyRelease>", refill)
+
+        def select(_event=None):
+            selection = listing.curselection()
+            if not selection:
+                return
+            item = visible[selection[0]]
+            self.selected_process.set(f'{item["exe"]}  ·  PID {item["pid"]}')
+            self.selected_process_name = item["name"]
+            picker.destroy()
+
+        listing.bind("<Double-Button-1>", select)
+        buttons = tk.Frame(picker, bg=BG)
+        buttons.pack(fill="x", padx=14, pady=12)
+        tk.Button(buttons, text="Обновить список", command=lambda: refresh_list(),
+            bg="#26384b", fg=WHITE, relief="flat", bd=0,
+            padx=12, pady=7).pack(side="left")
+        tk.Button(buttons, text="Выбрать процесс", command=select,
+            bg="#244b45", fg=GREEN, relief="flat", bd=0,
+            padx=12, pady=7).pack(side="right")
+
+        def refresh_list():
+            # Reopen picker to rebuild window-title and process snapshots.
+            picker.destroy()
+            self.choose_process()
+
     def toggle_fps(self):
         if self.presentmon_process and self.presentmon_process.poll() is None:
             self.presentmon_process.terminate()
@@ -171,9 +289,9 @@ class HardwareOverlay:
             )
             return
 
-        process_name = self.process_entry.get().strip()
+        process_name = getattr(self, "selected_process_name", "")
         if not process_name:
-            messagebox.showwarning("Process name", "Enter the game's .exe name, e.g. game.exe")
+            messagebox.showwarning("Процесс не выбран", "Открой список и выбери игру или приложение.")
             return
 
         try:
