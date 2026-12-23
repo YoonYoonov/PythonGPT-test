@@ -496,19 +496,29 @@ class DiskMonitor:
         rest_size = sum(item["size"] for item in sorted_items[TOP_ITEMS:])
         slices = [(item["name"], item["size"], palette[i % len(palette)])
                   for i, item in enumerate(shown)]
+        chart_total = total_items
         if rest_size:
             slices.append(("Остальные", rest_size, "#596780"))
 
+        if self.selected_drive and self.current_path:
+            drive_root = os.path.normcase(os.path.abspath(self.selected_drive["name"]))
+            shown_path = os.path.normcase(os.path.abspath(self.current_path))
+            if shown_path == drive_root:
+                unaccounted = max(0, self.selected_drive["used"] - total_items)
+                if unaccounted:
+                    slices.append(("Системное / недоступно", unaccounted, "#596780"))
+                    chart_total += unaccounted
+
         start = 90
         for name, size, color in slices:
-            extent = size / total_items * 360
+            extent = size / chart_total * 360
             if extent > 0:
                 self.chart.create_arc(43, 43, 207, 207, start=start,
                     extent=-extent, style="pieslice", fill=color, outline=PANEL,
                     width=2)
                 start -= extent
         self.chart.create_oval(83, 83, 167, 167, fill=PANEL, outline=PANEL)
-        self.chart.create_text(125, 125, text=fmt_bytes(total_items),
+        self.chart.create_text(125, 125, text=fmt_bytes(chart_total),
                                fill=TEXT, font=("Segoe UI", 11, "bold"))
         for name, size, color in slices[:8]:
             row = tk.Frame(self.legend, bg=PANEL)
