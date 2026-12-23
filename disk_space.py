@@ -248,7 +248,7 @@ class DiskMonitor:
         self.chart = tk.Canvas(chart_panel, width=250, height=250, bg=PANEL,
                                highlightthickness=0)
         self.chart.pack(pady=(8, 10))
-        self.chart.create_text(125, 125, text="Выберите\\nдиск",
+        self.chart.create_text(125, 125, text="Выберите\nдиск",
             fill=TEXT, font=("Segoe UI", 12, "bold"))
         self.legend = tk.Frame(chart_panel, bg=PANEL)
         self.legend.pack(fill="x", anchor="w")
