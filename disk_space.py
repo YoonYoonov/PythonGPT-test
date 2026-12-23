@@ -575,7 +575,7 @@ class DiskMonitor:
         kind = "папку со всем содержимым" if item["is_dir"] else "файл"
         answer = messagebox.askyesno(
             "Подтверждение удаления",
-            f"Удалить {kind}?\\n\\n{path}\\n\\nРазмер: {fmt_bytes(item['size'])}\\n\\nЭто действие нельзя отменить.")
+            f"Удалить {kind}?\n\n{path}\n\nРазмер: {fmt_bytes(item['size'])}\n\nЭто действие нельзя отменить.")
         if not answer:
             return
         try:
